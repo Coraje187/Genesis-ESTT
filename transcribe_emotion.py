@@ -2,7 +2,7 @@ import os
 import sys
 import json
 import numpy as np
-import soundfile as sf
+
 import whisper
 from transformers import pipeline
 
@@ -25,14 +25,10 @@ def transcribe_with_emotion(audio_path, whisper_model_name="base", emotion_model
     device_id = 0 if device == "cuda" else -1
     emotion_classifier = pipeline("audio-classification", model=emotion_model_name, device=device_id)
 
-    # 2. Load audio array for slicing
-    print("Reading audio file structure...")
-    audio_data, samplerate = sf.read(audio_path)
-    
-    # If stereo, convert to mono by averaging channels
-    if len(audio_data.shape) > 1:
-        print("Converting stereo audio to mono...")
-        audio_data = audio_data.mean(axis=1)
+    # 2. Load audio array for slicing using Whisper's built-in utility
+    print("Loading and resampling audio with Whisper...")
+    audio_data = whisper.load_audio(audio_path) # 16kHz mono float32 array
+    samplerate = 16000
 
     # 3. Transcribe audio to get text and timestamps
     print("Transcribing speech with Whisper...")
