@@ -1,0 +1,6 @@
+openai-whisper
+transformers
+torch
+torchaudio
+soundfile
+numpy
