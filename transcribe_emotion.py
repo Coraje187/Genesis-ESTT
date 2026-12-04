@@ -1,7 +1,6 @@
 import os
 import sys
 import json
-import numpy as np
 
 import whisper
 from transformers import pipeline
@@ -21,31 +20,37 @@ def transcribe_with_emotion(audio_path, whisper_model_name="base", emotion_model
     whisper_model = whisper.load_model(whisper_model_name, device=device)
     
     print(f"Loading speech emotion recognition model: {emotion_model_name}...")
-    # Hugging Face pipeline manages audio preprocessing automatically
-    device_id = 0 if device == "cuda" else -1
-    emotion_classifier = pipeline("audio-classification", model=emotion_model_name, device=device_id)
+    # Hugging Face pipeline accepts device strings ("cuda:1", "mps") or int (0 / -1)
+    if device == "cuda":
+        pipeline_device = 0
+    elif device == "cpu":
+        pipeline_device = -1
+    else:
+        pipeline_device = device
+    emotion_classifier = pipeline("audio-classification", model=emotion_model_name, device=pipeline_device)
 
-    # 2. Load audio array for slicing using Whisper's built-in utility
+    # 2. Load audio array for slicing using Whisper's built-in utility (single ffmpeg decode)
     print("Loading and resampling audio with Whisper...")
     audio_data = whisper.load_audio(audio_path) # 16kHz mono float32 array
     samplerate = 16000
+    total_samples = len(audio_data)
 
-    # 3. Transcribe audio to get text and timestamps
+    # 3. Transcribe already-decoded audio array to avoid decoding twice and ensure sample alignment
     print("Transcribing speech with Whisper...")
-    whisper_result = whisper_model.transcribe(audio_path)
+    whisper_result = whisper_model.transcribe(audio_data)
     
     annotated_segments = []
     
     # 4. Classify emotion of each transcribed segment
     print("Classifying emotional tone of segments...")
     for idx, segment in enumerate(whisper_result.get("segments", [])):
-        start = segment["start"]
-        end = segment["end"]
+        start = float(segment["start"])
+        end = float(segment["end"])
         text = segment["text"].strip()
         
-        # Calculate samples slice indices
-        start_sample = int(start * samplerate)
-        end_sample = int(end * samplerate)
+        # Clamp sample slice indices safely to [0, total_samples]
+        start_sample = max(0, min(total_samples, int(start * samplerate)))
+        end_sample = max(start_sample, min(total_samples, int(end * samplerate)))
         sliced_audio = audio_data[start_sample:end_sample]
         
         # Skip classification for very short segments (e.g. less than 0.2s)
@@ -55,10 +60,9 @@ def transcribe_with_emotion(audio_path, whisper_model_name="base", emotion_model
             score = 1.0
         else:
             try:
-                # Pass raw numpy array and samplerate directly to the pipeline
                 classification = emotion_classifier({"raw": sliced_audio, "sampling_rate": samplerate})
-                emotion = classification[0]["label"]
-                score = classification[0]["score"]
+                emotion = str(classification[0]["label"])
+                score = float(classification[0]["score"])
             except Exception as e:
                 print(f"Warning: Failed to classify segment {idx} ({start}s - {end}s): {e}", file=sys.stderr)
                 emotion = "neutral"
@@ -70,7 +74,7 @@ def transcribe_with_emotion(audio_path, whisper_model_name="base", emotion_model
             "end": end,
             "text": text,
             "emotion": emotion,
-            "confidence": round(score, 3)
+            "confidence": round(float(score), 3)
         })
         
         print(f"[{start:05.2f}s - {end:05.2f}s] [{emotion.upper()} (conf: {score:.2f})] {text}")
@@ -85,10 +89,11 @@ def transcribe_with_emotion(audio_path, whisper_model_name="base", emotion_model
 
 def format_timestamp(seconds):
     # Formats seconds to SRT subtitle format: HH:MM:SS,mmm
-    hours = int(seconds // 3600)
-    minutes = int((seconds % 3600) // 60)
-    secs = int(seconds % 60)
-    milliseconds = int((seconds % 1) * 1000)
+    safe_secs = max(0.0, float(seconds))
+    hours = int(safe_secs // 3600)
+    minutes = int((safe_secs % 3600) // 60)
+    secs = int(safe_secs % 60)
+    milliseconds = int((safe_secs % 1) * 1000)
     return f"{hours:02d}:{minutes:02d}:{secs:02d},{milliseconds:03d}"
 
 def save_to_srt(data, output_path):
